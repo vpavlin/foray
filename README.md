@@ -64,7 +64,12 @@ The API is in [docs/api.md](docs/api.md), the design and its reasons in
 Young, and used daily by its author for a home list and an office list. The
 Basecamp modules and the Android app are published to the author's own
 repositories, not yet to public ones: build them from `basecamp/` and
-`mobile/`.
+`mobile/`. A Basecamp release carries linux-amd64, linux-arm64 and
+darwin-arm64 in one `.lgx` per module.
+`.github/workflows/basecamp-packages.yml` builds the three and merges them.
+`scripts/basecamp-publish.sh` publishes that merge from a commit already
+pushed. A package built on one machine only contains that machine's
+architecture, and Basecamp on a Mac refuses it.
 
 ## License
 

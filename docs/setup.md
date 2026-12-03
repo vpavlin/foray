@@ -89,7 +89,11 @@ They are not in public repositories yet; build them from this repository.
 - **Basecamp**: `basecamp/core` (`foray_core`) and `basecamp/view` (`foray`)
   are Nix flakes on logos-module-builder. Install both, beside Shrooms;
   restart Basecamp after `foray_core`. It finds lists on the machines of your
-  meshes by itself.
+  meshes by itself. A release is one `.lgx` per module, carrying linux-amd64,
+  linux-arm64 and darwin-arm64, built by
+  `.github/workflows/basecamp-packages.yml`. `scripts/basecamp-publish.sh`
+  publishes that merge. It does not update the repository Basecamp installs
+  from.
 - **Android**: `mobile/` is an Expo app (`npm install`, `npm run prebuild`,
   then build `android/`). The phone has to be on the mesh, through the Shrooms
   app. The first time, scan the list's QR or type the machine's address.
