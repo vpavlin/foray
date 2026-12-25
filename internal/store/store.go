@@ -66,6 +66,7 @@ type Item struct {
 	Comments    []Comment `json:"comments,omitempty"`
 	Help        []Help    `json:"help,omitempty"`
 	Calendar    string    `json:"calendar,omitempty"` // the Scala event it is mirrored to
+	MovedTo     string    `json:"moved_to,omitempty"` // the list it was moved to; this one is what stayed behind, dropped
 }
 
 // Comment is a line of conversation on an item: a question the session asks,
@@ -85,6 +86,15 @@ type Help struct {
 	Ask     string    `json:"ask,omitempty"`
 	Answer  string    `json:"answer,omitempty"`
 	Updated time.Time `json:"updated"`
+}
+
+// running is whether an answer may still come.
+func (h Help) running() bool {
+	switch h.State {
+	case "completed", "failed", "canceled", "rejected":
+		return false
+	}
+	return true
 }
 
 // Event is one line of the log.
@@ -408,6 +418,9 @@ func (l *List) Update(by, id string, p Patch) (Item, error) {
 			return Item{}, fmt.Errorf("no state called %q", *p.State)
 		}
 		it.State = *p.State
+		if it.State != Dropped {
+			it.MovedTo = "" // taken up again here: an item of its own
+		}
 	}
 	if p.Due != nil {
 		if err := checkDue(*p.Due); err != nil {
@@ -444,6 +457,73 @@ func (l *List) Comment(by, id, text string) (Item, error) {
 	return l.write(by, "comment", it)
 }
 
+// Import adds an existing item (for example, moved from another list) keeping
+// its notes, summary, comments, help and timestamps. Its ID is kept when free
+// on this list; otherwise a fresh ID is assigned.
+func (l *List) Import(by string, src Item) (Item, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	it := clone(src)
+	it.MovedTo = ""
+	if it.ID == "" {
+		it.ID = l.newID()
+	} else if _, taken := l.items[it.ID]; taken {
+		it.ID = l.newID()
+	}
+	if it.Created.IsZero() {
+		it.Created = l.now().UTC()
+	}
+	return l.write(by, "add", it)
+}
+
+// CannotMove is why an item may not move as it is now.
+type CannotMove string
+
+func (e CannotMove) Error() string { return string(e) }
+
+// moving serializes moves: a move holds the locks of both lists, and two in
+// opposite directions would otherwise wait on each other.
+var moving sync.Mutex
+
+// Move copies an item to dst, the list called to, and marks this one dropped.
+// This list stays locked throughout, so nothing written to the item meanwhile
+// is left behind and a second move finds it dropped. The copy is written
+// first: a crash in between never loses the item.
+func (l *List) Move(by, id, to string, dst *List) (from, moved Item, err error) {
+	moving.Lock()
+	defer moving.Unlock()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	cur, ok := l.items[id]
+	if !ok {
+		return Item{}, Item{}, fmt.Errorf("no item %q", id)
+	}
+	if cur.MovedTo != "" {
+		return Item{}, Item{}, CannotMove(fmt.Sprintf("this item was already moved to %s", cur.MovedTo))
+	}
+	if cur.State == Dropped {
+		return Item{}, Item{}, CannotMove("this item is marked not doing: change that before moving it")
+	}
+	for _, h := range cur.Help {
+		if h.running() {
+			who := h.Worker
+			if who == "" {
+				who = "a helper"
+			}
+			return Item{}, Item{}, CannotMove(fmt.Sprintf("%s is still working on this item: move it once the answer is in", who))
+		}
+	}
+	if moved, err = dst.Import(by, *cur); err != nil {
+		return Item{}, Item{}, err
+	}
+	it := clone(*cur)
+	it.State, it.MovedTo = Dropped, to
+	if from, err = l.write(by, "update", it); err != nil {
+		return Item{}, Item{}, err
+	}
+	return from, moved, nil
+}
+
 // SetHelp records a help request, or its progress: one entry per task.
 func (l *List) SetHelp(by, id string, h Help) (Item, error) {
 	if h.Task == "" {
@@ -454,6 +534,9 @@ func (l *List) SetHelp(by, id string, h Help) (Item, error) {
 	cur, ok := l.items[id]
 	if !ok {
 		return Item{}, fmt.Errorf("no item %q", id)
+	}
+	if cur.MovedTo != "" {
+		return Item{}, fmt.Errorf("item %q was moved to %s: its help is no longer recorded here", id, cur.MovedTo)
 	}
 	it := clone(*cur)
 	h.Updated = l.now().UTC()

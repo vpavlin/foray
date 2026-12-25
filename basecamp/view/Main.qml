@@ -252,6 +252,33 @@ Item {
         root.lists = ls
         findLists()
     }
+    function moveTargets() {
+        var out = []
+        if (current === null) return out
+        for (var i = 0; i < lists.length; i++) {
+            var l = lists[i]
+            if (l.address === current.address && l.mesh === current.mesh && l.name !== current.name) out.push(l)
+        }
+        return out
+    }
+    function moveItem(id, target) {
+        if (current === null || !target) return false
+        // A change still waiting for the machine would be made to what the
+        // move leaves behind: sent first, or the item stays.
+        flushOutbox()
+        var path = listPath("/items/" + id)
+        if (outbox.some(function (o) { return o.key === current.key && (o.path + "/").indexOf(path + "/") === 0 })) {
+            root.said = "not moved: your changes to it are not sent yet"
+            return false
+        }
+        var d = sendKeyed(current.address, "POST", listPath("/items/" + id + "/move"), JSON.stringify({ to: target.name }), newKey())
+        if (!d || d.error) { root.said = d ? explain(d.error) : "no answer"; return false }
+        root.selectedId = ""
+        root.said = "moved to " + (target.title || target.name)
+        reloadList()
+        findLists()
+        return true
+    }
 
     function openList(l) {
         // Unselected first: what was typed on the open item is saved to the list it is in.
@@ -453,6 +480,9 @@ Item {
         spacing: 6
         // Typing breaks the field's binding; a picked day must still show.
         onValueChanged: dueTyped.text = value
+        readonly property alias typed: dueTyped.text
+        // What was typed is forgotten: the value alone does that only when it changes.
+        function reset() { dueTyped.text = Qt.binding(function () { return dp.value }) }
         function toggleCalendar() {
             var m = value.match(/^(\d{4})-(\d\d)-\d\d/)
             var t = m ? new Date(+m[1], +m[2] - 1, 1) : root.now()
@@ -1254,15 +1284,41 @@ Item {
                         if (force || whoEdit.text === filledWho) { whoEdit.text = who; filledWho = who }
                         if (force || tagsEdit.text === filledTags) { tagsEdit.text = tags; filledTags = tags }
                     }
+                    // What was typed in the text fields and not yet saved. Each is
+                    // compared with what it was last filled with, not with the item
+                    // as it is now: a field saved earlier and then changed on a phone
+                    // would otherwise write the old words back over the phone's.
+                    function typed() {
+                        var p = {}
+                        if (titleEdit.text !== filledTitle && titleEdit.text.trim() !== "") p.title = titleEdit.text
+                        if (notesEdit.text !== filledNotes) p.notes = notesEdit.text
+                        if (whoEdit.text !== filledWho) p.who = whoEdit.text.trim()
+                        if (tagsEdit.text !== filledTags) p.tags = tagsEdit.text.split(",")
+                        return p
+                    }
                     // What was typed and not yet saved, saved to the item it was typed for.
                     function saveTo(it) {
                         if (!it || !it.id) return
-                        var p = {}, n = 0
-                        if (titleEdit.text !== filledTitle && titleEdit.text.trim() !== "") { p.title = titleEdit.text; n++ }
-                        if (notesEdit.text !== filledNotes) { p.notes = notesEdit.text; n++ }
-                        if (whoEdit.text !== filledWho) { p.who = whoEdit.text.trim(); n++ }
-                        if (tagsEdit.text !== filledTags) { p.tags = tagsEdit.text.split(","); n++ }
-                        if (n) root.write("PATCH", "/items/" + it.id, p)
+                        var p = typed()
+                        if (Object.keys(p).length) root.write("PATCH", "/items/" + it.id, p)
+                    }
+                    // Before a move, saveTo's fields and the date and summary, which
+                    // saveTo leaves out: a click elsewhere in the pane does not take
+                    // the focus from a field, which is when it saves. True once
+                    // nothing is left unsaved; a save that waits for the machine
+                    // keeps the item where it is (root.moveItem).
+                    function savePending() {
+                        if (!it || !it.id) return false
+                        var p = typed()
+                        if (dueEdit.typed.trim() !== (it.due || "")) p.due = dueEdit.typed.trim()
+                        if (summaryBox.editing && summaryEdit.text !== (it.summary || "")) p.summary = summaryEdit.text
+                        if (Object.keys(p).length === 0) return true
+                        if (root.write("PATCH", "/items/" + it.id, p) === null) return false
+                        if (p.title !== undefined) filledTitle = titleEdit.text
+                        if (p.notes !== undefined) filledNotes = notesEdit.text
+                        if (p.who !== undefined) filledWho = whoEdit.text
+                        if (p.tags !== undefined) filledTags = tagsEdit.text
+                        return true
                     }
                     function commit(field, patch) {
                         if (!it || !it.id) return
@@ -1283,7 +1339,14 @@ Item {
                             detail.saveTo(root.itemById(detail.shownId))
                             detail.shownId = root.selectedId
                             detail.fill(root.selected || ({}), true)
+                            dueEdit.reset()   // a date typed on one item is not another's
                         }
+                    }
+                    // Saved first, so the item goes with all that was typed;
+                    // it stays where it is when that cannot be saved.
+                    function moveTo(target) {
+                        var id = it.id
+                        if (savePending() && root.moveItem(id, target)) moveBox.open = false
                     }
 
                     TextInput {
@@ -1312,9 +1375,50 @@ Item {
                         }
                         Item { Layout.fillWidth: true }
                         Text {
+                            visible: detail.it.state !== "dropped" && root.moveTargets().length > 0
+                            text: moveBox.open ? "cancel move" : "move"
+                            color: cSky; font.pixelSize: 11; Layout.rightMargin: 10
+                            MouseArea { objectName: "itemMove"; anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                        onClicked: moveBox.open = !moveBox.open }
+                        }
+                        Text {
                             text: "copy reference"; color: cSky; font.pixelSize: 11
                             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                                         onClicked: { root.copyText(root.itemRef(detail.it)); root.said = "copied a reference to “" + detail.it.title + "” — give it to an agent" } }
+                        }
+                    }
+
+                    // Move to another list on the same machine and mesh.
+                    Rectangle {
+                        id: moveBox
+                        property bool open: false
+                        Layout.fillWidth: true
+                        visible: open && detail.it.state !== "dropped"
+                        implicitHeight: moveCol.implicitHeight + 16
+                        radius: 8; color: cRaised; border.color: cLine
+                        Connections {
+                            target: detail
+                            function onItChanged() { moveBox.open = false }
+                        }
+                        ColumnLayout {
+                            id: moveCol
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                            anchors.margins: 8
+                            spacing: 6
+                            Text { text: "Move to another list"; color: cAsh; font.pixelSize: 11 }
+                            Flow {
+                                Layout.fillWidth: true; spacing: 8
+                                Repeater {
+                                    model: moveBox.open ? root.moveTargets() : []
+                                    delegate: Rectangle {
+                                        radius: 12; implicitHeight: 26; implicitWidth: mvLabel.implicitWidth + 22
+                                        color: "transparent"; border.color: cPhosphor
+                                        Text { id: mvLabel; anchors.centerIn: parent; text: modelData.title || modelData.name; color: cBone; font.pixelSize: 12 }
+                                        MouseArea { objectName: "moveTo-" + modelData.name; anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                                    onClicked: detail.moveTo(modelData) }
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -1393,6 +1497,7 @@ Item {
                         Layout.fillWidth: true
                         Text { text: "due"; color: cAsh; font.pixelSize: 12; Layout.alignment: Qt.AlignTop; Layout.topMargin: 3 }
                         DuePicker {
+                            id: dueEdit
                             objectName: "itemDue"
                             Layout.fillWidth: true
                             value: detail.it.due || ""
@@ -1408,6 +1513,7 @@ Item {
                         Text { text: "tags"; color: cAsh; font.pixelSize: 12 }
                         TextInput {
                             id: tagsEdit
+                            objectName: "itemTags"
                             Layout.fillWidth: true; color: cBone; font.pixelSize: 13
                             onEditingFinished: if (text !== detail.filledTags) detail.commit("tags", { tags: text.split(",") })
                         }

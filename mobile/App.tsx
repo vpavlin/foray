@@ -171,9 +171,14 @@ function Main() {
   }, [open, show, countUnsent]);
 
   if (machines === null) return <View style={{ flex: 1 }} />;
-  if (open) return <ListScreen key={open.base + "|" + open.list.name + "|" + (openItem || "") + "|" + (open.draft ? "s" : "")} base={open.base} info={open.list} initialItem={openItem}
-    initialDraft={open.draft} onBack={() => { setOpen(null); setOpenItem(null); refresh(); }}
-    onRenamed={(info) => { setOpen((o) => (o ? { ...o, list: info } : o)); updateList(open.base, info); }} />;
+  if (open) {
+    const otherLists = found
+      .filter((f) => f.base === open.base && f.list.mesh === open.list.mesh && f.list.name !== open.list.name)
+      .map((f) => f.list);
+    return <ListScreen key={open.base + "|" + open.list.name + "|" + (openItem || "") + "|" + (open.draft ? "s" : "")} base={open.base} info={open.list} otherLists={otherLists} initialItem={openItem}
+      initialDraft={open.draft} onBack={() => { setOpen(null); setOpenItem(null); refresh(); }}
+      onRenamed={(info) => { setOpen((o) => (o ? { ...o, list: info } : o)); updateList(open.base, info); }} />;
+  }
 
   const byMesh = new Map<string, Found[]>();
   for (const f of found) { const k = f.list.mesh; (byMesh.get(k) || byMesh.set(k, []).get(k)!).push(f); }
@@ -357,7 +362,7 @@ function Settings({ onClose }: { onClose: () => void }) {
 }
 
 // ── one list ─────────────────────────────────────────────────────────────────
-function ListScreen({ base, info, initialItem, initialDraft, onBack, onRenamed }: { base: string; info: ListInfo; initialItem: string | null; initialDraft?: string; onBack: () => void; onRenamed: (info: ListInfo) => void }) {
+function ListScreen({ base, info, otherLists, initialItem, initialDraft, onBack, onRenamed }: { base: string; info: ListInfo; otherLists: ListInfo[]; initialItem: string | null; initialDraft?: string; onBack: () => void; onRenamed: (info: ListInfo) => void }) {
   const [list, setList] = useState<ListInfo>(info);
   const [items, setItems] = useState<Item[]>([]);
   const [asks, setAsks] = useState<{ from: string; title: string }[]>([]);
@@ -569,7 +574,7 @@ function ListScreen({ base, info, initialItem, initialDraft, onBack, onRenamed }
   // keyboard covers without resizing, hiding the reply box.
   if (aboutOpen) return <AboutUs base={base} list={list} ctx={ctx} me={me} readOnly={readOnly}
     onClose={() => setAboutOpen(false)} onSaved={(c) => setCtx(c)} onReadOnly={() => setReadOnly(true)} />;
-  if (selected) return <ItemSheet base={base} list={list} item={selected} me={me} readOnly={readOnly} items={shownItems} helpers={ctx?.helpers || []}
+  if (selected) return <ItemSheet base={base} list={list} otherLists={otherLists} item={selected} me={me} readOnly={readOnly} items={shownItems} helpers={ctx?.helpers || []}
     onClose={() => setSel(null)} onChanged={upsert} onWrite={write} onReadOnly={() => setReadOnly(true)} />;
 
   return (
@@ -940,8 +945,8 @@ const STATES: { s: State; label: string }[] = [
   { s: "open", label: "To do" }, { s: "waiting", label: "Waiting" }, { s: "done", label: "Done" }, { s: "dropped", label: "Not doing" },
 ];
 
-function ItemSheet({ base, list, item, me, readOnly, items, helpers, onClose, onChanged, onWrite, onReadOnly }: {
-  base: string; list: ListInfo; item: Item; me: string; readOnly: boolean; items: Item[]; helpers: Helper[];
+function ItemSheet({ base, list, otherLists, item, me, readOnly, items, helpers, onClose, onChanged, onWrite, onReadOnly }: {
+  base: string; list: ListInfo; otherLists: ListInfo[]; item: Item; me: string; readOnly: boolean; items: Item[]; helpers: Helper[];
   onClose: () => void; onChanged: (it: Item) => void; onWrite: (op: NewOp, ok?: string) => Promise<boolean>; onReadOnly: () => void;
 }) {
   const [title, setTitle] = useState(item.title);
@@ -963,6 +968,7 @@ function ItemSheet({ base, list, item, me, readOnly, items, helpers, onClose, on
   const [askKind, setAskKind] = useState<string | null>(null);
   const [askText, setAskText] = useState("");
   const [askTo, setAskTo] = useState("");   // "" = the assistant decides who to ask
+  const [moveOpen, setMoveOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   useEffect(() => { setTitle(item.title); setNotes(item.notes || ""); setWho(item.who || ""); setTags((item.tags || []).join(", ")); }, [item.id]);   // eslint-disable-line
 
@@ -1006,6 +1012,22 @@ function ItemSheet({ base, list, item, me, readOnly, items, helpers, onClose, on
   const askHelp = async () => {
     if (!askKind) return;
     if (await run(() => api.ask(base, list.name, item.id, askKind, askText.trim() || undefined, askTo || undefined), "Asked")) { setAskKind(null); setAskText(""); setAskTo(""); }
+  };
+  const canMove = !readOnly && !notSent && otherLists.length > 0 && item.state !== "dropped";
+  const moveTo = async (target: ListInfo) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const key = `move-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      const res = await api.move(base, list.name, item.id, target.name, key);
+      onChanged(res.from);
+      setMoveOpen(false);
+      toast(`Moved to ${target.title || target.name}`);
+      onClose();
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 403) onReadOnly();
+      Alert.alert("Couldn't move it", msg(e));
+    } finally { setBusy(false); }
   };
 
   return (
@@ -1126,11 +1148,39 @@ function ItemSheet({ base, list, item, me, readOnly, items, helpers, onClose, on
             </View>
           )}
           <Text style={[s.hint, { marginTop: 8 }]}>Added by {whoLabel(item.added_by, list.session, me) || "someone"}{item.suggested_by ? `, suggested by ${whoLabel(item.suggested_by, list.session, me)}` : ""}.</Text>
-          <Pressable hitSlop={6} style={{ alignSelf: "flex-start", marginTop: 6 }}
-            onPress={() => { Clipboard.setStringAsync(itemRef(base, list, item)).then(() => toast("Reference copied. Give it to an agent")).catch(() => {}); }}>
-            <Text style={{ fontFamily: MONO, fontSize: 12, color: C.accent }}>Copy reference</Text>
-          </Pressable>
+          <View style={{ flexDirection: "row", gap: 18, marginTop: 6 }}>
+            <Pressable hitSlop={6}
+              onPress={() => { Clipboard.setStringAsync(itemRef(base, list, item)).then(() => toast("Reference copied. Give it to an agent")).catch(() => {}); }}>
+              <Text style={{ fontFamily: MONO, fontSize: 12, color: C.accent }}>Copy reference</Text>
+            </Pressable>
+            {canMove && (
+              <Pressable hitSlop={6} onPress={() => {
+                if (dirty) { Alert.alert("Save your changes first", "Save or discard your edits before moving this item."); return; }
+                setMoveOpen(true);
+              }}>
+                <Text style={{ fontFamily: MONO, fontSize: 12, color: C.accent }}>Move to list…</Text>
+              </Pressable>
+            )}
+          </View>
         </ScrollView>
+      <Modal visible={moveOpen} transparent animationType="fade" onRequestClose={() => setMoveOpen(false)}>
+        <Pressable style={s.sheetBackdrop} onPress={() => !busy && setMoveOpen(false)}>
+          <Pressable style={s.sheet} onPress={() => {}}>
+            <Text style={s.label}>Move to another list</Text>
+            <Text style={s.hint}>Keeps notes, summary, comments and help. Marks this copy as not doing.</Text>
+            <View style={{ gap: 8, marginTop: 6 }}>
+              {otherLists.map((t) => (
+                <Pressable key={t.name} disabled={busy} style={[s.listCard, busy && { opacity: 0.5 }]} onPress={() => moveTo(t)}>
+                  <Text style={s.listTitle}>{t.title || t.name}</Text>
+                </Pressable>
+              ))}
+            </View>
+            <Pressable disabled={busy} onPress={() => setMoveOpen(false)} style={[s.chip, { alignSelf: "flex-start", marginTop: 8, paddingVertical: 8, paddingHorizontal: 16 }]}>
+              <Text style={s.chipT}>Cancel</Text>
+            </Pressable>
+          </Pressable>
+        </Pressable>
+      </Modal>
     </View>
   );
 }

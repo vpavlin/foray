@@ -23,7 +23,7 @@ Item {
         return x.responseText || "{}"
     }
     // The core's prefs, kept here; and the list's machine not answering.
-    property var prefs: ({})
+    property var prefs: ({ last_list: "fd00::1/home" })
     property bool down: false
     readonly property string refused: JSON.stringify({ error: "cannot reach fd00::1: Connection refused" })
     QtObject {
@@ -136,9 +136,62 @@ Item {
         check("unsaved: focused untouched field does not overwrite a remote edit", top.served(a.id).notes === "PHONE WROTE THIS" && notes.text === "PHONE WROTE THIS", top.served(a.id).notes + " / " + notes.text)
     }
 
+    // An item moves with what was typed on it, or it stays.
+    function moving() {
+        var errands = function () { return JSON.parse(top.http("GET", "/v1/lists/errands")).items }
+        var it = view.write("POST", "/items", { title: "Snow chains", notes: "for the Octavia" })
+        view.selectedId = it.id
+        var notes = find(view, "itemNotes"), tags = find(view, "itemTags"), due = find(view, "itemDue-typed")
+        var press = function () { top.click("itemMove"); top.click("moveTo-errands") }
+
+        // Refused: it stays, and so do the words.
+        due.insert(0, "someday")
+        press()
+        check("move: not while a field cannot be saved", errands().length === 0 && top.served(it.id).state === "open" && view.said !== "" && due.text === "someday",
+              errands().length + " " + top.served(it.id).state + " " + view.said)
+        view.selectedId = ""
+        view.selectedId = it.id
+        check("move: a date typed on one item is not kept for the next", due.text === "", due.text)
+
+        // The machine does not answer: the words wait, and the item with them.
+        notes.forceActiveFocus()
+        notes.insert(notes.length, ", size 80")
+        top.down = true
+        press()
+        check("move: not while the words wait to be sent", view.waitingHere() === 1 && view.selectedId === it.id && /not sent yet/.test(view.said), view.waitingHere() + " " + view.said)
+        top.down = false
+        view.pollChanges()
+        check("move: the words were sent to the item", top.served(it.id).notes === "for the Octavia, size 80" && errands().length === 0, top.served(it.id).notes)
+
+        notes.forceActiveFocus()
+        notes.insert(notes.length, " — ask about the warranty")
+        tags.insert(tags.length, "car")
+        var before = top.sent.length
+        press()
+        var m = errands()[0] || {}
+        check("move: goes with what was typed", m.notes === "for the Octavia, size 80 — ask about the warranty" && (m.tags || []).join() === "car", JSON.stringify(m))
+        check("move: the original is dropped, and nothing is saved to it after", top.served(it.id).state === "dropped" && top.sent.length === before + 2 && /\/move$/.test(top.sent[top.sent.length - 1].path),
+              JSON.stringify(top.sent.slice(before)))
+        check("move: the pane closes and says where it went", view.selectedId === "" && view.said === "moved to Errands", view.said)
+
+        // Saved before the move, then changed on a phone: the move goes with
+        // the phone's words, not the ones the field was last saved with.
+        var it2 = view.write("POST", "/items", { title: "Ice scraper", notes: "the blue one" })
+        view.selectedId = it2.id
+        notes.forceActiveFocus()
+        notes.insert(notes.length, " or red")
+        notes.focus = false
+        top.http("PATCH", "/v1/lists/home/items/" + it2.id, JSON.stringify({ notes: "PHONE: the green one" }), "", "phone.home")
+        view.pollChanges()
+        press()
+        var m2 = errands().filter(function (x) { return x.title === "Ice scraper" })[0] || {}
+        check("move: a phone's edit survives a move", m2.notes === "PHONE: the green one", JSON.stringify(m2))
+    }
+
     // Capture first, More…, provisional titles, and the date chips and calendar.
     function capture() {
         top.unsaved()
+        top.moving()
         var box = find(view, "capture")
         // Words alone: sent as notes, no title; the service titles them for now.
         box.text = "winter tyres for the Octavia, 205/55 R16 — compare prices at the shops nearby"
