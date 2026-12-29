@@ -16,7 +16,7 @@ import { checkAll, findLists, Found } from "./src/poll";
 import { enqueue, flush, makeOp, offline, pending, sendOp } from "./src/outbox";
 import { registerBackground } from "./src/background";
 import { findAgents } from "./src/agents";
-import { Item, ListInfo, ListContext, State, applyChanges, dueBucket, dueLabel, whoLabel, hasContext, isQuestion, validAgent, trustProblems, Helper, arrange, SORTS, GROUPS, SortBy, GroupBy, HELP_KINDS, baseUrl, itemRef, parseForayLink, parseShareLink, NewOp, OutOp, withOutbox, mergeFound, isUnsentId, listTargets, ListTarget, autoTitled } from "./src/model";
+import { Item, ListInfo, ListContext, State, applyChanges, dueBucket, dueLabel, whoLabel, hasContext, isQuestion, validAgent, trustProblems, Helper, arrange, SORTS, GROUPS, SortBy, GroupBy, HELP_KINDS, baseUrl, itemRef, parseForayLink, parseShareLink, NewOp, OutOp, withOutbox, moveBlocked, mergeFound, isUnsentId, listTargets, ListTarget, autoTitled } from "./src/model";
 
 // The Shrooms palette, dark like the Basecamp view and the Shrooms app. Colour carries meaning:
 // phosphor = primary / done, amber = overdue or needs attention, rust = errors, violet = the
@@ -1013,11 +1013,19 @@ function ItemSheet({ base, list, otherLists, item, me, readOnly, items, helpers,
     if (!askKind) return;
     if (await run(() => api.ask(base, list.name, item.id, askKind, askText.trim() || undefined, askTo || undefined), "Asked")) { setAskKind(null); setAskText(""); setAskTo(""); }
   };
-  const canMove = !readOnly && !notSent && otherLists.length > 0 && item.state !== "dropped";
+  const canMove = !readOnly && otherLists.length > 0 && item.state !== "dropped";
+  // True, and says why, when something of this item would stay behind. Reads the outbox itself: the
+  // marks on screen can be older than it.
+  const cantMoveYet = async () => {
+    const why = moveBlocked(item, await pending(base, list.name), { dirty, reply });
+    if (why) Alert.alert(why.title, why.text);
+    return !!why;
+  };
   const moveTo = async (target: ListInfo) => {
     if (busy) return;
     setBusy(true);
     try {
+      if (await cantMoveYet()) { setMoveOpen(false); return; }
       const key = `move-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
       const res = await api.move(base, list.name, item.id, target.name, key);
       onChanged(res.from);
@@ -1154,10 +1162,7 @@ function ItemSheet({ base, list, otherLists, item, me, readOnly, items, helpers,
               <Text style={{ fontFamily: MONO, fontSize: 12, color: C.accent }}>Copy reference</Text>
             </Pressable>
             {canMove && (
-              <Pressable hitSlop={6} onPress={() => {
-                if (dirty) { Alert.alert("Save your changes first", "Save or discard your edits before moving this item."); return; }
-                setMoveOpen(true);
-              }}>
+              <Pressable hitSlop={6} onPress={async () => { if (!busy && !(await cantMoveYet())) setMoveOpen(true); }}>
                 <Text style={{ fontFamily: MONO, fontSize: 12, color: C.accent }}>Move to list…</Text>
               </Pressable>
             )}
