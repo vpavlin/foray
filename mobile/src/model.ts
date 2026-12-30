@@ -341,6 +341,16 @@ export function withOutbox(items: Item[], ops: OutOp[], me: string): Item[] {
   return order.map((id) => byId.get(id)!).filter(Boolean);
 }
 
+/** Why an item can't move to another list yet, or null. The service copies what it has, so anything
+ *  it hasn't got (a write still in the outbox, words typed and not saved or sent) would stay behind. */
+export function moveBlocked(item: Pick<Item, "id" | "unsent">, waiting: OutOp[], typed: { dirty: boolean; reply: string }): { title: string; text: string } | null {
+  if (typed.dirty) return { title: "Save your changes first", text: "Save or discard your edits before moving this item." };
+  if (typed.reply.trim()) return { title: "Send your note first", text: "Send or clear the note you're writing before moving this item." };
+  if (item.unsent || waiting.some((o) => (o.kind === "add" ? o.id : o.item) === item.id))
+    return { title: "Not sent yet", text: "This item has changes the computer doesn't have. It can move once they're sent." };
+  return null;
+}
+
 /** After an unsent add is sent: later ops on that item now name the id the service gave it. */
 export function remapOps(ops: OutOp[], from: string, to: string): OutOp[] {
   return ops.map((o) => (o.kind !== "add" && o.item === from ? { ...o, item: to } : o));

@@ -101,7 +101,8 @@ to draw. 409 when this machine is not on the list's mesh.
  "comments": [{"by": "foray-home", "at": "…", "text": "Which car?"}],
  "help": [{"task": "k11/research:7", "worker": "k11/research", "kind": "find out",
            "state": "completed", "ask": "garages open Saturday", "answer": "…", "updated": "…"}],
- "calendar": ""}                       // the Scala event, phase 3
+ "calendar": "",                       // the Scala event, phase 3
+ "moved_to": "errands"}                // only on what a move left behind, while it is dropped
 ```
 
 States, for the apps:
@@ -118,6 +119,7 @@ States, for the apps:
 | `POST /v1/lists/{list}/items` | `{title?, notes?, due?, who?, tags?, state?}`, a title or notes | 201, the item. State defaults to open. The session is told. With notes and no title the item is written down as typed: its title is the notes' first words, `title_by` is `"auto"`, and the session names it when it triages. |
 | `PATCH /v1/lists/{list}/items/{id}` | any of `{title, notes, summary, state, due, who, tags}` | the item. A field left out is unchanged; `""` clears `notes`, `due` and `who`, `[]` clears `tags`; `title` cannot be emptied. A person's title clears `title_by` and is theirs: the list's session may replace only an `"auto"` one (its change to any other is dropped, the rest of its change kept), and its own title carries its name in `title_by`. |
 | `POST /v1/lists/{list}/items/{id}/comments` | `{text}` | the item. The session is told (answers to its questions arrive this way). |
+| `POST /v1/lists/{list}/items/{id}/move` | `{to}` — another list on the same machine and mesh | `{"from": Item, "to": Item}`. Copies the item (preserving notes, summary, comments and help) into `to` and marks the original `dropped`. People only (403 for the list's session; 404 if `to` is missing or on another mesh; 409 if the item is already `dropped`, or a helper is still working on it). The original carries `moved_to`, and takes no more help. |
 | `POST /v1/lists/{list}/items/{id}/ask` | `{kind, text?, to?}` — kind: `analyze`, `find out`, `compare`, `draft`, `plan`; `to`: one of the list's helpers | the item. Asks the list's session to get help (`analyze`: it decides what would help); recorded as a comment. 400 if `to` is not a helper, 409 if the list has no session. |
 | `POST /v1/lists/{list}/assistant` | — | the list, now with its assistant (`session`). Owners only; run again it repairs a missing part. |
 | `POST /v1/lists/{list}/allow` | `{from}` — `MACHINE/SESSION` or `MACHINE/*` | `{suggest_from}`. Lets a refused suggester suggest |

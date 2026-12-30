@@ -58,6 +58,8 @@ export const api = {
     req<Item>(b, `/v1/lists/${enc(l)}/items/${enc(id)}`, { method: "PATCH", body, key }),
   comment: (b: string, l: string, id: string, text: string, key?: string) =>
     req<Item>(b, `/v1/lists/${enc(l)}/items/${enc(id)}/comments`, { method: "POST", body: { text }, key }),
+  move: (b: string, l: string, id: string, to: string, key?: string) =>
+    req<{ from: Item; to: Item }>(b, `/v1/lists/${enc(l)}/items/${enc(id)}/move`, { method: "POST", body: { to }, key }),
   ask: (b: string, l: string, id: string, kind: string, text?: string, to?: string) =>
     req<Item>(b, `/v1/lists/${enc(l)}/items/${enc(id)}/ask`, { method: "POST", body: to ? { kind, text, to } : { kind, text } }),
   // shrooms-agent on a machine (port 7387): its mesh peers, and its sessions.

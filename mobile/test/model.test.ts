@@ -140,7 +140,7 @@ console.log("MODEL OK");
 
 // ── the outbox (docs/design.md §7.1) ──
 {
-  const { withOutbox, remapOps, mergeFound, isUnsentId } = await import("../src/model.ts");
+  const { withOutbox, remapOps, mergeFound, isUnsentId, moveBlocked } = await import("../src/model.ts");
   type Op = import("../src/model.ts").OutOp;
   const base = "http://[fd00::1]:7389", at = "2026-10-16T19:00:00Z";
   const kept = [it("a", "open", { comments: [{ by: "k", at: "", text: "hi" }] }), it("b", "open")];
@@ -161,6 +161,18 @@ console.log("MODEL OK");
   assert.equal(kept[1].state, "open", "the kept copy itself is never changed");
   assert.equal(withOutbox(kept, [], "me"), kept, "nothing waiting: the same array");
   assert.ok(isUnsentId("unsent-1") && !isUnsentId("a") && !isUnsentId(undefined));
+
+  // Moving copies what the service has: nothing of the item may still be only on the phone.
+  const clean = { dirty: false, reply: "" };
+  assert.equal(moveBlocked(kept[1], [], clean), null, "nothing waiting: it can move");
+  assert.equal(moveBlocked(it("c", "open"), ops, clean), null, "other items' writes don't hold it");
+  assert.equal(moveBlocked(shown[1], [], clean)?.title, "Not sent yet", "marked unsent on screen");
+  assert.equal(moveBlocked(kept[1], ops, clean)?.title, "Not sent yet", "a change in the outbox, not marked on screen yet");
+  assert.equal(moveBlocked(kept[0], ops, clean)?.title, "Not sent yet", "a note in the outbox");
+  assert.equal(moveBlocked({ id: "unsent-1" }, ops, clean)?.title, "Not sent yet", "added on the phone");
+  assert.equal(moveBlocked(kept[1], [], { dirty: true, reply: "" })?.title, "Save your changes first");
+  assert.equal(moveBlocked(kept[1], [], { dirty: false, reply: "call them" })?.title, "Send your note first");
+  assert.equal(moveBlocked(kept[1], [], { dirty: false, reply: "  " }), null, "blanks are not a note");
 
   const later: Op[] = [
     { id: "unsent-5", at, base, list: "home", kind: "comment", item: "unsent-1", text: "2 l" },

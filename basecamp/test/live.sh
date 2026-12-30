@@ -10,7 +10,8 @@ port=7398
 go build -o "$work/foray" ./cmd/foray
 cat > "$work/config.json" <<CFG
 {"port": $port, "socket": "/nonexistent", "data": "$work/data",
- "lists": [{"name": "home", "title": "Home", "mesh": "home", "session": "foray-home"}]}
+ "lists": [{"name": "home", "title": "Home", "mesh": "home", "session": "foray-home"},
+           {"name": "errands", "title": "Errands", "mesh": "home"}]}
 CFG
 # A service with no shrooms daemon: loopback only, which is all this needs.
 "$work/foray" serve --config "$work/config.json" >"$work/log" 2>&1 &

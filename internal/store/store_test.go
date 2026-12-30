@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -187,5 +189,84 @@ func TestTheSummaryKnowsWhoWroteIt(t *testing.T) {
 	long := strings.Repeat("x", MaxSummary+1)
 	if _, err := l.Update("foray-home", a.ID, Patch{Summary: &long}); err == nil {
 		t.Fatal("a summary past the limit was kept")
+	}
+}
+
+func TestImportAndMove(t *testing.T) {
+	src, _ := open(t)
+	dst, _ := open(t)
+	a, _ := src.Add("phone.home", New{Title: "Buy winter tires", Notes: "205/55 R16", Due: "2026-11-01", Who: "Alex", Tags: []string{"car"}})
+	sum := "Check local shops"
+	a, _ = src.Update("foray-home", a.ID, Patch{Summary: &sum})
+	a, _ = src.Comment("phone.home", a.ID, "Ask Marek too")
+	a, _ = src.SetHelp("foray-home", a.ID, Help{Task: "k11/research:1", Worker: "k11/research", Kind: "compare", State: "completed", Answer: "Shop A is cheapest"})
+
+	moved, err := dst.Import("phone.home", a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if moved.ID != a.ID || moved.Title != a.Title || moved.Notes != a.Notes || moved.Summary != sum || moved.SummaryBy != "foray-home" ||
+		moved.Due != "2026-11-01" || moved.Who != "Alex" || len(moved.Tags) != 1 || len(moved.Help) != 1 || moved.AddedBy != "phone.home" ||
+		!moved.Created.Equal(a.Created) {
+		t.Fatalf("import lost fields: %+v", moved)
+	}
+	if len(moved.Comments) != 1 || moved.Comments[0].Text != "Ask Marek too" {
+		t.Fatalf("import comments: %+v", moved.Comments)
+	}
+
+	// Importing again with the same ID allocates a fresh ID instead of overwriting.
+	dup, err := dst.Import("phone.home", a)
+	if err != nil || dup.ID == a.ID {
+		t.Fatalf("expected fresh ID on collision, got %+v %v", dup, err)
+	}
+
+	dropped, _, err := src.Move("phone.home", a.ID, "errands", dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dropped.State != Dropped || dropped.MovedTo != "errands" || len(dropped.Comments) != 1 {
+		t.Fatalf("what stayed behind: %+v", dropped)
+	}
+
+	// An answer cannot be recorded where nobody will look.
+	if _, err := src.SetHelp("foray-home", a.ID, Help{Task: "k11/research:2", State: "working"}); err == nil {
+		t.Fatal("help recorded on an item that moved away")
+	}
+	// Taken up again, what stayed behind is an item like any other.
+	open := Open
+	if back, err := src.Update("phone.home", a.ID, Patch{State: &open}); err != nil || back.MovedTo != "" {
+		t.Fatalf("taken up again: %+v %v", back, err)
+	}
+	if _, err := src.SetHelp("foray-home", a.ID, Help{Task: "k11/research:2", State: "completed"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Moves at the same moment make one copy, and opposite ones do not deadlock.
+func TestMovesAtOnce(t *testing.T) {
+	x, _ := open(t)
+	y, _ := open(t)
+	a, _ := x.Add("phone.home", New{Title: "Tires"})
+	b, _ := y.Add("phone.home", New{Title: "Milk"})
+	var wg sync.WaitGroup
+	var movedA, movedB atomic.Int32
+	for i := 0; i < 8; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if _, _, err := x.Move("phone.home", a.ID, "y", y); err == nil {
+				movedA.Add(1)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if _, _, err := y.Move("phone.home", b.ID, "x", x); err == nil {
+				movedB.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if movedA.Load() != 1 || movedB.Load() != 1 || len(x.Items()) != 2 || len(y.Items()) != 2 {
+		t.Fatalf("moved %d and %d times; %d and %d items", movedA.Load(), movedB.Load(), len(x.Items()), len(y.Items()))
 	}
 }

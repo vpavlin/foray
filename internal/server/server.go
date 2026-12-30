@@ -182,6 +182,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/lists/{list}/items/{id}", s.withList(s.getItem))
 	mux.HandleFunc("PATCH /v1/lists/{list}/items/{id}", s.withWriter(s.update))
 	mux.HandleFunc("POST /v1/lists/{list}/items/{id}/comments", s.withWriter(s.comment))
+	mux.HandleFunc("POST /v1/lists/{list}/items/{id}/move", s.withWriter(s.move))
 	mux.HandleFunc("POST /v1/lists/{list}/items/{id}/ask", s.withWriter(s.ask))
 	mux.HandleFunc("POST /v1/lists/{list}/items/{id}/help", s.withWriter(s.help))
 	mux.HandleFunc("POST /v1/lists/{list}/suggest", s.withList(s.suggest))
@@ -802,6 +803,52 @@ func (s *Server) comment(w http.ResponseWriter, r *http.Request, l *list, by str
 	}
 	s.tell(l, by, fmt.Sprintf("[foray %s] %s on %q (item %s): %s", l.conf.Name, by, it.Title, it.ID, strings.TrimSpace(c.Text)))
 	writeJSON(w, http.StatusOK, it)
+}
+
+// move copies an item (preserving notes, summary, comments and help) to
+// another list on the same machine and mesh, and marks the original dropped.
+// Only people move items: a list's assistant is scoped to its own list.
+func (s *Server) move(w http.ResponseWriter, r *http.Request, l *list, by string) {
+	if s.isSession(l, by) {
+		fail(w, http.StatusForbidden, errors.New("moving an item is for people, not the list's assistant"))
+		return
+	}
+	var a struct{ To string }
+	if !decode(w, r, &a) {
+		return
+	}
+	to := strings.TrimSpace(a.To)
+	if to == "" {
+		fail(w, http.StatusBadRequest, errors.New("which list should this item move to?"))
+		return
+	}
+	if to == l.conf.Name {
+		fail(w, http.StatusBadRequest, errors.New("the item is already on that list"))
+		return
+	}
+	dst, ok := s.visible(r, to)
+	if !ok || dst.conf.Mesh != l.conf.Mesh {
+		fail(w, http.StatusNotFound, errNoList)
+		return
+	}
+	id := r.PathValue("id")
+	if _, ok := l.store.Get(id); !ok {
+		fail(w, http.StatusNotFound, fmt.Errorf("no item %q", id))
+		return
+	}
+	dropped, moved, err := l.store.Move(by, id, dst.conf.Name, dst.store)
+	if err != nil {
+		code := http.StatusInternalServerError
+		var cannot store.CannotMove
+		if errors.As(err, &cannot) {
+			code = http.StatusConflict
+		}
+		fail(w, code, err)
+		return
+	}
+	s.tell(dst, by, fmt.Sprintf("[foray %s] %s moved %q here from %s (item %s).", dst.conf.Name, by, moved.Title, l.conf.Name, moved.ID))
+	s.tell(l, by, fmt.Sprintf("[foray %s] %s moved %q (item %s) to %s.", l.conf.Name, by, dropped.Title, dropped.ID, dst.conf.Name))
+	writeJSON(w, http.StatusOK, map[string]any{"from": dropped, "to": moved})
 }
 
 // ask is a person asking the session to get help with an item: it is
